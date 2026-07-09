@@ -45,7 +45,8 @@ jobs:
             almalinux:8 \
             bash -c '
               set -euo pipefail
-              dnf install -y gcc gcc-c++ make perl-core openssl-devel >/dev/null
+              dnf install -y gcc gcc-c++ make perl-core openssl-devel clang clang-devel llvm-devel >/dev/null
+              export LIBCLANG_PATH="$(dirname "$(find /usr/lib64 -name "libclang.so*" | head -1)")"
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
               source "$HOME/.cargo/env"
               cargo build --release --bin tree-sitter
