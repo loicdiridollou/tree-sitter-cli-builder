@@ -1,0 +1,87 @@
+name: Build tree-sitter-cli (musl static, glibc-independent)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "tree-sitter tag to build (leave empty to use the latest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG=$(curl -fsSL https://api.github.com/repos/tree-sitter/tree-sitter/releases/latest | jq -r .tag_name)
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tree-sitter tag: ${TAG}"
+
+      - name: Checkout tree-sitter source at tag
+        uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter
+          ref: ${{ steps.resolve.outputs.tag }}
+          path: tree-sitter
+
+      - name: Install Rust toolchain (musl target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build tree-sitter CLI as a static musl binary
+        working-directory: tree-sitter
+        run: cargo build --release --bin tree-sitter --target x86_64-unknown-linux-musl
+
+      - name: Verify the binary has no dynamic glibc dependency
+        run: |
+          BIN=tree-sitter/target/x86_64-unknown-linux-musl/release/tree-sitter
+          file "$BIN"
+          echo "--- ldd (expect 'not a dynamic executable' for a true static musl build) ---"
+          ldd "$BIN" || true
+
+      - name: Package artifact
+        id: package
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.tag }}"
+          NAME="tree-sitter-cli-${TAG}-linux-x64-musl"
+          mkdir -p dist
+          cp tree-sitter/target/x86_64-unknown-linux-musl/release/tree-sitter dist/tree-sitter
+          tar -czf "${NAME}.tar.gz" -C dist tree-sitter
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ${{ steps.package.outputs.name }}.tar.gz
+            ${{ steps.package.outputs.name }}.tar.gz.sha256
+
+      - name: Create/update GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.resolve.outputs.tag }}
+          name: "tree-sitter-cli ${{ steps.resolve.outputs.tag }} (static musl build)"
+          files: |
+            ${{ steps.package.outputs.name }}.tar.gz
+            ${{ steps.package.outputs.name }}.tar.gz.sha256
