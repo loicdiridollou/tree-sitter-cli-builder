@@ -1,4 +1,4 @@
-name: Build tree-sitter-cli (musl static, glibc-independent)
+name: Build tree-sitter-cli (glibc 2.28)
 
 on:
   workflow_dispatch:
@@ -36,35 +36,40 @@ jobs:
           ref: ${{ steps.resolve.outputs.tag }}
           path: tree-sitter
 
-      - name: Install Rust toolchain (musl target)
+      - name: Install Rust toolchain (gnu target)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: x86_64-unknown-linux-gnu
 
-      - name: Install musl build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+      - name: Install Zig
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
 
-      - name: Build tree-sitter CLI as a static musl binary
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+
+      - name: Build tree-sitter CLI targeting glibc 2.28
         working-directory: tree-sitter
-        run: cargo build --release --bin tree-sitter --target x86_64-unknown-linux-musl
+        run: cargo zigbuild --release --bin tree-sitter --target x86_64-unknown-linux-gnu.2.28
 
-      - name: Verify the binary has no dynamic glibc dependency
+      - name: Verify the binary's glibc requirement and dynamic linking
         run: |
-          BIN=tree-sitter/target/x86_64-unknown-linux-musl/release/tree-sitter
+          BIN=tree-sitter/target/x86_64-unknown-linux-gnu/release/tree-sitter
           file "$BIN"
-          echo "--- ldd (expect 'not a dynamic executable' for a true static musl build) ---"
-          ldd "$BIN" || true
+          echo "--- ldd (expect a dynamically linked executable, including libdl) ---"
+          ldd "$BIN"
+          echo "--- highest required GLIBC symbol version (must be <= 2.28) ---"
+          objdump -T "$BIN" | grep -oP 'GLIBC_\K[0-9.]+' | sort -V | tail -1
 
       - name: Package artifact
         id: package
         run: |
           set -euo pipefail
           TAG="${{ steps.resolve.outputs.tag }}"
-          NAME="tree-sitter-cli-${TAG}-linux-x64-musl"
+          NAME="tree-sitter-cli-${TAG}-linux-x64-glibc2.28"
           mkdir -p dist
-          cp tree-sitter/target/x86_64-unknown-linux-musl/release/tree-sitter dist/tree-sitter
+          cp tree-sitter/target/x86_64-unknown-linux-gnu/release/tree-sitter dist/tree-sitter
           tar -czf "${NAME}.tar.gz" -C dist tree-sitter
           sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
@@ -81,7 +86,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.resolve.outputs.tag }}
-          name: "tree-sitter-cli ${{ steps.resolve.outputs.tag }} (static musl build)"
+          name: "tree-sitter-cli ${{ steps.resolve.outputs.tag }} (glibc 2.28 build)"
           files: |
             ${{ steps.package.outputs.name }}.tar.gz
             ${{ steps.package.outputs.name }}.tar.gz.sha256
